@@ -1,0 +1,30 @@
+# Phase 2 Slice 2. Independent consumer group on cascade.anomalies.v1.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lineage-graph-processor
+  labels: { app: lineage-graph-processor }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: lineage-graph-processor }
+  template:
+    metadata:
+      labels: { app: lineage-graph-processor }
+    spec:
+      # Phase 2 Slice 5: tolerate the control-plane taint (Node Failure
+      # chaos scenario) -- see contract-validation-daemon.yaml's comment.
+      tolerations:
+        - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+      containers:
+        - name: lineage-graph-processor
+          image: cascade-sentinel-lineage-graph-processor:phase2-slice2
+          imagePullPolicy: Never
+          env:
+            - { name: CASCADE_BROKER, value: "redpanda:9092" }
+            - { name: CASCADE_CLICKHOUSE_HOST, value: "clickhouse" }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
