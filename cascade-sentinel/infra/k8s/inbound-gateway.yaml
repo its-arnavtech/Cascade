@@ -1,0 +1,56 @@
+# Phase 2 Slice 2. HTTP front door for retail.transactions.v1 -- needs a
+# Service since the generator Job addresses it by DNS name, not just a
+# consumer group like everything else in this stack.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inbound-gateway
+  labels: { app: inbound-gateway }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: inbound-gateway }
+  template:
+    metadata:
+      labels: { app: inbound-gateway }
+    spec:
+      # Phase 2 Slice 5: tolerate the control-plane taint (Node Failure
+      # chaos scenario) -- see contract-validation-daemon.yaml's comment.
+      # Also override the default 300s node.kubernetes.io/not-ready /
+      # unreachable tolerationSeconds (auto-added by the DefaultTolerationSeconds
+      # admission plugin) down to 10s -- found live: with the 5-minute
+      # default, a `docker stop` on this pod's node left it stuck
+      # "Running" (per the API server) but actually dead for 5 minutes
+      # before Kubernetes would even attempt to reschedule it, which is
+      # far longer than the chaos scenario's run time. 10s is a real
+      # production pattern for fast failover, not a test-only shortcut.
+      tolerations:
+        - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+      containers:
+        - name: inbound-gateway
+          image: cascade-sentinel-inbound-gateway:phase2-slice2
+          imagePullPolicy: Never
+          ports:
+            - { containerPort: 8080, name: http }
+          env:
+            - { name: CASCADE_BROKER, value: "redpanda:9092" }
+            - { name: PORT, value: "8080" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inbound-gateway
+spec:
+  type: ClusterIP
+  selector: { app: inbound-gateway }
+  ports:
+    - { name: http, port: 8080, targetPort: 8080 }

@@ -228,6 +228,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\demo-real-chaos.ps1 -ConfirmL
 
 The live demo performs a bounded one-pod `PodChaos` against an allowlisted Sock Shop service, `catalogue` by default, for 10-30 seconds. It temporarily enables `ENABLE_DANGEROUS_ACTIONS=true`, `ENABLE_REAL_CHAOS=true`, and `CASCADE_LIVE_DEMO_MODE=true` on the chaos executor, creates the plan, runs executor dry-run validation first, records an approved local-demo decision through the existing approval service, then executes the real run with both the returned `approval_id` and `approved=true`. The script cleans up Cascade-managed Chaos Mesh resources and disables the live flags in a `finally` block. It does not target `cascade-system`, databases, brokers, queues, auth stores, session stores, or wildcard selectors.
 
+The script requires a replaced target pod and a ready deployment. It also checks ClickHouse's query log for successful telemetry inserts during the recorded fault window.
+
 ## Command Center UI Modes
 
 Dry-run UI mode is the default. Testers can create bounded dry-run `pod_kill` plans and run executor dry-runs without mutating the cluster.

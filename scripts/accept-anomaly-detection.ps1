@@ -44,7 +44,7 @@ try {
         $ready = HttpJson GET "http://localhost:8013/ready"
         if ($ready.service -eq "feature-extractor-service") { Add-Pass "feature-extractor-service ready" } else { Add-Fail "feature-extractor-service not ready" }
         $extract = HttpJson POST "http://localhost:8013/extract" @{ lookback_minutes = 120; window_seconds = 300 }
-        if ($extract.windows_created -ge 0) { Add-Pass "POST /extract succeeds" } else { Add-Fail "POST /extract failed" }
+        if ($extract.windows_created -gt 0) { Add-Pass "POST /extract built feature windows from archived telemetry" } else { Add-Fail "POST /extract did not build any feature windows from archived telemetry" }
         $synthetic = HttpJson POST "http://localhost:8013/features/synthetic"
         if ($synthetic.window.window_id) { Add-Pass "Synthetic Anomaly detection feature window inserted and labeled" } else { Add-Fail "Synthetic feature insert failed" }
         $script:SyntheticService = if ($synthetic.window.service) { $synthetic.window.service } else { "phase4-synthetic-service" }

@@ -1,0 +1,9 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored.
+subscription_id = "00000000-0000-0000-0000-000000000000"
+alert_email     = "you@example.com"
+
+# Optional overrides:
+# location          = "eastus"
+# node_vm_size      = "Standard_B2ms"
+# budget_amount_usd = 25
+# budget_start_date = "2026-07-01T00:00:00Z"  # first day of current/future month

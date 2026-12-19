@@ -1,0 +1,46 @@
+# Phase 2 Slice 4. Static build served by nginx, which reverse-proxies
+# /api/ to command-center-api-gateway in-cluster (see nginx.conf) --
+# same-origin from the browser's perspective, no CORS juggling needed
+# once port-forwarded.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: command-center-ui
+  labels: { app: command-center-ui }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: command-center-ui }
+  template:
+    metadata:
+      labels: { app: command-center-ui }
+    spec:
+      # Phase 2 Slice 5: tolerate the control-plane taint (Node Failure
+      # chaos scenario) -- see contract-validation-daemon.yaml's comment.
+      tolerations:
+        - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+      containers:
+        - name: command-center-ui
+          image: cascade-sentinel-command-center-ui:phase2-slice4
+          imagePullPolicy: Never
+          ports:
+            - { containerPort: 80, name: http }
+          readinessProbe:
+            httpGet: { path: /, port: 80 }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 64Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: command-center-ui
+spec:
+  type: ClusterIP
+  selector: { app: command-center-ui }
+  ports:
+    - { name: http, port: 80, targetPort: 80 }

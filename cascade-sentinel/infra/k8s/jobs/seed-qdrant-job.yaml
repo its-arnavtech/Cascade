@@ -1,0 +1,34 @@
+# One-shot: embeds and stores the fixture runbooks
+# (agent_resolution_layer/seed_qdrant.py) before the agent starts. Kept
+# out of infra/k8s/*.yaml for the same reason as the generator job --
+# it's a Job, not a standing Deployment. Apply alongside
+# retail-billing-stream-contract-configmap.yaml:
+#   kubectl apply -f infra/k8s/jobs/retail-billing-stream-contract-configmap.yaml
+#   kubectl apply -f infra/k8s/jobs/seed-qdrant-job.yaml
+#
+# Phase 2 Slice 5: also mounts the retail_billing_stream data contract
+# (via ConfigMap, since agent_resolution_layer's Docker build context
+# can't reach contract_validation_daemon/contracts/) so it gets seeded
+# into Qdrant alongside the fixture runbooks.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed-qdrant
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: seed-qdrant
+          image: cascade-sentinel-agent-resolution-layer:phase2-slice5
+          imagePullPolicy: Never
+          command: ["python", "-u", "-m", "agent_resolution_layer.seed_qdrant"]
+          env:
+            - { name: CASCADE_QDRANT_HOST, value: "qdrant" }
+            - { name: CASCADE_CONTRACT_PATH, value: "/contracts/retail_billing_stream.yaml" }
+          volumeMounts:
+            - { name: contract, mountPath: /contracts, readOnly: true }
+      volumes:
+        - name: contract
+          configMap: { name: retail-billing-stream-contract }

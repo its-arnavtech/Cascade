@@ -13,6 +13,7 @@ $ErrorActionPreference = "Stop"
 $PortForwards = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
 $LiveFlagsEnabled = $false
 $ExecutorPortForwardStarted = $false
+$ChaosResourceName = ""
 . "$PSScriptRoot\lib\kafka-topics.ps1"
 
 function Invoke-Checked {
@@ -48,6 +49,12 @@ function Stop-PF {
         }
     }
     $script:PortForwards.Clear()
+}
+
+function Get-TargetPodUids {
+    $pods = kubectl -n $TargetNamespace get pods -l "app=$TargetService" -o json
+    if ($LASTEXITCODE -ne 0) { throw "Could not list target pods for $TargetService." }
+    ($pods | ConvertFrom-Json).items | Where-Object { -not $_.metadata.deletionTimestamp } | ForEach-Object { $_.metadata.uid }
 }
 
 function Get-ErrorResponseBody {
@@ -127,12 +134,17 @@ function Disable-LiveChaosFlags {
     Write-Host ""
     Write-Host "---- Disable live chaos flags on executor ----"
     try {
-        kubectl -n $Namespace set env deployment/chaos-executor-service ENABLE_DANGEROUS_ACTIONS=false ENABLE_REAL_CHAOS=false CASCADE_LIVE_DEMO_MODE=false CASCADE_ACTIVE_CLUSTER_CONTEXT-
-        kubectl -n $Namespace rollout status deployment/chaos-executor-service --timeout=180s
+        Invoke-Checked "Restore dry-run defaults" {
+            kubectl -n $Namespace set env deployment/chaos-executor-service ENABLE_DANGEROUS_ACTIONS=false ENABLE_REAL_CHAOS=false CASCADE_LIVE_DEMO_MODE=false CASCADE_ACTIVE_CLUSTER_CONTEXT-
+        }
+        Invoke-Checked "Wait for the executor in dry-run mode" {
+            kubectl -n $Namespace rollout status deployment/chaos-executor-service --timeout=180s
+        }
     } catch {
         Write-Host "Failed to disable live chaos flags automatically: $($_.Exception.Message)"
         Write-Host "Run manually:"
         Write-Host "kubectl -n $Namespace set env deployment/chaos-executor-service ENABLE_DANGEROUS_ACTIONS=false ENABLE_REAL_CHAOS=false CASCADE_LIVE_DEMO_MODE=false CASCADE_ACTIVE_CLUSTER_CONTEXT-"
+        throw
     }
 }
 
@@ -182,6 +194,8 @@ try {
         trigger_agent_investigation = $false
     }
     if ($dry.status -ne "dry_run") { throw "Chaos dry-run did not pass. Status: $($dry.status)" }
+    $ChaosResourceName = $dry.manifest.metadata.name
+    if (-not $ChaosResourceName) { throw "Dry-run response did not include the PodChaos resource name." }
     Write-Host "Dry-run passed for plan $planId"
 
     $approval = HttpJson POST "http://localhost:8022/approvals" @{
@@ -202,6 +216,10 @@ try {
     }
     Write-Host "Created current approval $approvalId"
 
+    Invoke-Checked "Verify the target is ready before injection" { kubectl -n $TargetNamespace rollout status "deployment/$TargetService" --timeout=180s }
+    $beforeUids = @(Get-TargetPodUids)
+    if ($beforeUids.Count -eq 0) { throw "No target pods found for $TargetService." }
+
     $run = HttpJson POST "http://localhost:8020/runs" @{
         plan_id = $planId
         approval_id = $approvalId
@@ -212,19 +230,34 @@ try {
     }
     $run | ConvertTo-Json -Depth 40
 
-    if ($run.run_id) {
-        Write-Host ""
-        Write-Host "---- Run detail ----"
-        HttpJson GET "http://localhost:8020/runs/$($run.run_id)" | ConvertTo-Json -Depth 40
-    }
+    if ($run.status -ne "completed" -or -not $run.run_id) { throw "Expected a completed live run. Status: $($run.status)" }
+    $detail = HttpJson GET "http://localhost:8020/runs/$($run.run_id)"
+    $detail | ConvertTo-Json -Depth 40
 
-    Invoke-Checked "Cleanup managed Chaos Mesh resources" { kubectl -n $TargetNamespace delete podchaos,networkchaos,stresschaos -l cascade.io/phase=phase7 --ignore-not-found=true }
     Invoke-Checked "Verify target deployment recovers" { kubectl -n $TargetNamespace rollout status "deployment/$TargetService" --timeout=180s }
+    $afterUids = @(Get-TargetPodUids)
+    if ($afterUids.Count -eq 0 -or @($beforeUids | Where-Object { $_ -notin $afterUids }).Count -eq 0) {
+        throw "No original $TargetService pod was replaced during the live run."
+    }
+    Write-Host "PASS: $TargetService pod replaced and deployment ready."
 
-    Write-Host ""
-    Write-Host "Cleanup commands:"
-    Write-Host "kubectl -n $TargetNamespace delete podchaos,networkchaos,stresschaos -l cascade.io/phase=phase7 --ignore-not-found=true"
-    Write-Host "kubectl -n $Namespace set env deployment/chaos-executor-service ENABLE_DANGEROUS_ACTIONS=false ENABLE_REAL_CHAOS=false CASCADE_LIVE_DEMO_MODE=false CASCADE_ACTIVE_CLUSTER_CONTEXT-"
+    Invoke-Checked "Flush ClickHouse query logs for the recovery evidence" {
+        kubectl -n $Namespace exec deployment/clickhouse -- clickhouse-client --query "SYSTEM FLUSH LOGS"
+    }
+    $query = @"
+SELECT sum(log.written_rows)
+FROM system.query_log AS log
+CROSS JOIN (
+    SELECT started_at, completed_at FROM cascade.chaos_experiment_runs FINAL
+    WHERE run_id = {run_id:String} AND status = 'completed'
+) AS run
+WHERE log.type = 'QueryFinish' AND log.query_kind = 'Insert'
+  AND has(log.tables, 'cascade.telemetry_events')
+  AND log.event_time_microseconds BETWEEN run.started_at AND run.completed_at
+"@
+    $archived = kubectl -n $Namespace exec deployment/clickhouse -- clickhouse-client "--param_run_id=$($run.run_id)" --query ($query -replace '\s+', ' ')
+    if ($LASTEXITCODE -ne 0 -or [int]$archived -eq 0) { throw "No archived Redpanda telemetry found in ClickHouse during run $($run.run_id)." }
+    Write-Host "PASS: ClickHouse archived $archived Redpanda telemetry events during the fault."
 } catch {
     if ($LiveFlagsEnabled) {
         Print-FailureDiagnostics
@@ -232,7 +265,9 @@ try {
     throw
 } finally {
     try {
-        Invoke-DiagnosticCommand "Best-effort cleanup of managed Chaos Mesh resources" { kubectl -n $TargetNamespace delete podchaos,networkchaos,stresschaos -l cascade.io/phase=phase7 --ignore-not-found=true }
+        if ($ChaosResourceName) {
+            Invoke-DiagnosticCommand "Clean up this run's PodChaos resource" { kubectl -n $TargetNamespace delete podchaos $ChaosResourceName --ignore-not-found=true }
+        }
     } finally {
         Stop-PF
         Disable-LiveChaosFlags

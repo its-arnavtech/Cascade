@@ -1,0 +1,17 @@
+# Deliberately its own requirements.txt, separate from the project
+# root's -- these are heavy ML/agent dependencies (torch,
+# sentence-transformers, langchain) that every other service in this
+# repo would otherwise have to pull in and rebuild against for no reason.
+# torch itself is installed separately in the Dockerfile from the CPU
+# wheel index, before this file, to avoid resolving a multi-GB CUDA
+# build that's never used.
+langchain>=0.3
+langchain-google-genai>=2.0
+qdrant-client>=1.9
+sentence-transformers>=3.0
+clickhouse-connect==0.7.19
+pydantic>=2.0
+# Phase 2 Slice 5 -- seed_qdrant.py reads the data contract YAML.
+# Already a transitive dep of langchain, but pinned explicitly rather
+# than relying on that.
+PyYAML==6.0.3

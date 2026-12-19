@@ -1,0 +1,46 @@
+# Phase 2 Slice 1. Image is built locally and loaded via
+# `kind load docker-image` -- imagePullPolicy: Never guarantees the
+# loaded image is used and fails loudly if it wasn't loaded, rather than
+# silently trying to hit a registry that doesn't have it.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: contract-validation-daemon
+  labels: { app: contract-validation-daemon }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: contract-validation-daemon }
+  template:
+    metadata:
+      labels: { app: contract-validation-daemon }
+    spec:
+      # Phase 2 Slice 5: tolerate the control-plane taint so this can
+      # reschedule there if the worker node (see infra/terraform/local's
+      # worker_node_count) goes down -- Node Failure chaos scenario.
+      # No-op unless a second node exists.
+      #
+      # Found live: with only the taint toleration and the default 300s
+      # not-ready/unreachable tolerationSeconds, this pod stayed
+      # API-server-"Running" on a node that was actually dead for the
+      # entire chaos run -- it never got rescheduled, so it silently
+      # stopped consuming from redpanda and writing to ClickHouse the
+      # moment the node died, well before the 5-minute default eviction
+      # would have kicked in. This is the actual write path for the
+      # Node Failure continuity check (poc_data_quality_metrics), so a
+      # slow eviction here breaks the metric even when everything else
+      # (generator, inbound-gateway) is behaving correctly.
+      tolerations:
+        - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+      containers:
+        - name: contract-validation-daemon
+          image: cascade-sentinel-contract-validation-daemon:phase2-slice5
+          imagePullPolicy: Never
+          env:
+            - { name: CASCADE_BROKER, value: "redpanda:9092" }
+            - { name: CASCADE_CLICKHOUSE_HOST, value: "clickhouse" }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }

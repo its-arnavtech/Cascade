@@ -1,0 +1,188 @@
+# Mirrors the Phase 0 compose service; init.sql arrives via ConfigMap.
+#
+# Phase 2 Slice 1 correction: Phase 1 assumed no default-user network
+# override was needed here because the only client was the host, via
+# `kubectl port-forward` (which connects on loopback inside the pod's own
+# netns). That assumption broke the moment in-cluster consumers
+# (contract-validation-daemon, statistical-drift-engine) started
+# connecting to the `clickhouse` Service instead -- genuine pod-to-pod
+# traffic, not loopback, hitting the same loopback-only `default` user
+# restriction that broke Docker Compose in Phase 0. Same fix as there:
+# open the default user's allowed networks via a users.d override.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-user-networks
+data:
+  zz-default-user-networks.xml: |
+    <clickhouse>
+      <users>
+        <default>
+          <networks replace="replace">
+            <ip>::/0</ip>
+          </networks>
+        </default>
+      </users>
+    </clickhouse>
+  # Phase 2 Slice 3: dedicated read-only user for the Agent Resolution
+  # Layer's tools. readonly=1 is enforced server-side by ClickHouse --
+  # INSERT/ALTER/DROP/CREATE etc. are rejected for this user, not just a
+  # convention the application code happens to follow.
+  zz-agent-readonly-user.xml: |
+    <clickhouse>
+      <profiles>
+        <agent_readonly_profile>
+          <readonly>1</readonly>
+        </agent_readonly_profile>
+      </profiles>
+      <users>
+        <agent_readonly>
+          <password></password>
+          <profile>agent_readonly_profile</profile>
+          <networks replace="replace">
+            <ip>::/0</ip>
+          </networks>
+          <quota>default</quota>
+        </agent_readonly>
+      </users>
+    </clickhouse>
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: clickhouse-init
+data:
+  init.sql: |
+    CREATE TABLE IF NOT EXISTS default.poc_data_quality_metrics (
+        pipeline_id String,
+        metric_timestamp DateTime,
+        is_valid UInt8,
+        error_type String,
+        latency_ms Float32,
+        processed_records UInt32
+    ) ENGINE = MergeTree()
+    PARTITION BY toYYYYMM(metric_timestamp)
+    ORDER BY (pipeline_id, metric_timestamp);
+
+    -- Phase 2 Slice 1: Statistical Drift Engine (PSI + two-sample KS test)
+    CREATE TABLE IF NOT EXISTS default.drift_engine_metrics (
+        pipeline_id String,
+        window_ts DateTime,
+        field_name String,
+        psi_value Float64,
+        ks_statistic Float64,
+        ks_p_value Float64,
+        drift_detected UInt8
+    ) ENGINE = MergeTree()
+    PARTITION BY toYYYYMM(window_ts)
+    ORDER BY (pipeline_id, field_name, window_ts);
+
+    -- Phase 2 Slice 2: Lineage Graph Processor. pipeline_id is an
+    -- addition beyond the originally specified columns -- Slice 3's
+    -- ClickHouse tool needs it to scope queries to the right pipeline.
+    CREATE TABLE IF NOT EXISTS default.lineage_incident_log (
+        incident_id String,
+        pipeline_id String,
+        faulty_node String,
+        blast_radius_nodes Array(String),
+        trace_latency_ms Float64,
+        detected_at DateTime
+    ) ENGINE = MergeTree()
+    PARTITION BY toYYYYMM(detected_at)
+    ORDER BY (faulty_node, detected_at);
+
+    -- Phase 2 Slice 3: Agent Resolution Layer's output. requires_approval
+    -- is always 1, hardcoded in application code (clickhouse_sink.py),
+    -- not derived from anything the LLM produces.
+    CREATE TABLE IF NOT EXISTS default.agent_recommendations (
+        incident_id String,
+        pipeline_id String,
+        root_cause_summary String,
+        recommended_action String,
+        confidence Float64,
+        requires_approval UInt8,
+        created_at DateTime
+    ) ENGINE = MergeTree()
+    PARTITION BY toYYYYMM(created_at)
+    ORDER BY (incident_id, created_at);
+
+    -- Phase 2 Slice 4: Command Center approve action. This is the ONLY
+    -- effect of clicking "Approve" -- deny-by-default, no execution path.
+    CREATE TABLE IF NOT EXISTS default.remediation_approvals (
+        incident_id String,
+        approved_by String,
+        approved_at DateTime
+    ) ENGINE = MergeTree()
+    PARTITION BY toYYYYMM(approved_at)
+    ORDER BY (incident_id, approved_at);
+
+    -- Phase 2 Slice 5: production schema (PDD Section 6). ADDITIVE --
+    -- poc_data_quality_metrics is untouched; contract_validation_daemon
+    -- now dual-writes both.
+    CREATE TABLE IF NOT EXISTS default.production_data_telemetry (
+        pipeline_id String,
+        event_id String,
+        metric_timestamp DateTime,
+        is_valid UInt8,
+        error_type String,
+        latency_ms Float32,
+        schema_version String,
+        ingested_at DateTime DEFAULT now()
+    ) ENGINE = ReplacingMergeTree(ingested_at)
+    PARTITION BY toYYYYMM(metric_timestamp)
+    ORDER BY (pipeline_id, event_id, metric_timestamp);
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: clickhouse
+  labels: { app: clickhouse }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: clickhouse }
+  template:
+    metadata:
+      labels: { app: clickhouse }
+    spec:
+      # Phase 2 Slice 5: pinned to the control-plane node -- see
+      # infra/k8s/redpanda.yaml's comment, same rationale.
+      nodeSelector: { purpose: poc-sandbox }
+      tolerations:
+        - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+      containers:
+        - name: clickhouse
+          image: clickhouse/clickhouse-server:24.8
+          ports:
+            - { containerPort: 8123, name: http }
+            - { containerPort: 9000, name: native }
+          volumeMounts:
+            - name: init
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: user-networks
+              mountPath: /etc/clickhouse-server/users.d
+              readOnly: true
+          resources:
+            requests: { cpu: 250m, memory: 1Gi }
+            limits: { memory: 2Gi }
+          readinessProbe:
+            httpGet: { path: /ping, port: 8123 }
+            initialDelaySeconds: 10
+            periodSeconds: 5
+      volumes:
+        - name: init
+          configMap: { name: clickhouse-init }
+        - name: user-networks
+          configMap: { name: clickhouse-user-networks }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: clickhouse
+spec:
+  type: ClusterIP
+  selector: { app: clickhouse }
+  ports:
+    - { name: http, port: 8123, targetPort: 8123 }
+    - { name: native, port: 9000, targetPort: 9000 }

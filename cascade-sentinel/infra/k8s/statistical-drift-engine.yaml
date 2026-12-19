@@ -1,0 +1,31 @@
+# Phase 2 Slice 1. Independent consumer group on the same raw topic as
+# the Contract Validation Daemon -- deployed separately, not chained.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: statistical-drift-engine
+  labels: { app: statistical-drift-engine }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: statistical-drift-engine }
+  template:
+    metadata:
+      labels: { app: statistical-drift-engine }
+    spec:
+      # Phase 2 Slice 5: tolerate the control-plane taint (Node Failure
+      # chaos scenario) -- see contract-validation-daemon.yaml's comment.
+      tolerations:
+        - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+      containers:
+        - name: statistical-drift-engine
+          image: cascade-sentinel-statistical-drift-engine:phase2-slice2
+          imagePullPolicy: Never
+          env:
+            - { name: CASCADE_BROKER, value: "redpanda:9092" }
+            - { name: CASCADE_CLICKHOUSE_HOST, value: "clickhouse" }
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }

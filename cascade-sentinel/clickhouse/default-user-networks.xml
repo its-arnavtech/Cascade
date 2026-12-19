@@ -1,0 +1,13 @@
+<clickhouse>
+  <!-- The stock clickhouse-server image restricts the passwordless `default`
+       user to loopback inside the container, which blocks the Phase 0 worker
+       and verify_poc.py connecting from the host. This local-sandbox override
+       opens it to any network. Do not carry this into Phase 1. -->
+  <users>
+    <default>
+      <networks replace="replace">
+        <ip>::/0</ip>
+      </networks>
+    </default>
+  </users>
+</clickhouse>

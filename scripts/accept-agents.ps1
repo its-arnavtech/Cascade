@@ -61,6 +61,7 @@ try {
             if ($result.tool_name -eq $check.Name -and $result.status -eq "ok") { Add-Pass "tool $($check.Name) returns normalized response" } else { Add-Fail "tool $($check.Name) failed" }
         }
 
+        $eventStart = [DateTimeOffset]::UtcNow.AddSeconds(-5).ToUnixTimeMilliseconds()
         $investigation = HttpJson POST "http://localhost:8018/investigations" @{
             trigger_type = "service"
             service = "catalogue"
@@ -86,8 +87,15 @@ try {
         $recent = HttpJson GET "http://localhost:8018/investigations?limit=5"
         if ($recent.investigations.Count -ge 1) { Add-Pass "GET /investigations returns valid JSON" } else { Add-Fail "GET /investigations invalid" }
 
-        $events = (Invoke-Kubectl @("-n", $Namespace, "exec", "deployment/redpanda", "--", "rpk", "topic", "consume", "agent.investigations", "--offset", "start", "--num", "12")).Text
-        if ($events -match "investigation.started" -and $events -match "investigation.completed") { Add-Pass "agent.investigations contains lifecycle events" } else { Add-Fail "agent.investigations lifecycle events not observed" }
+        $events = Invoke-Kubectl @("-n", $Namespace, "exec", "deployment/redpanda", "--", "timeout", "15", "rpk", "topic", "consume", "agent.investigations", "--offset", "@${eventStart}:end", "--format", '%v\n')
+        $eventTypes = $events.Output | ForEach-Object {
+            if (([string]$_).TrimStart().StartsWith("{")) { $_ | ConvertFrom-Json -ErrorAction SilentlyContinue }
+        } | Where-Object { $_.investigation_id -eq $investigationId } | ForEach-Object event_type
+        if ($events.ExitCode -eq 0 -and $eventTypes -contains "investigation.started" -and $eventTypes -contains "investigation.completed") {
+            Add-Pass "agent.investigations contains lifecycle events for $investigationId"
+        } else {
+            Add-Fail "agent.investigations lifecycle events not observed for $investigationId"
+        }
     } finally { Stop-PF }
 } catch {
     Add-Warn "Acceptance stopped early: $($_.Exception.Message)"

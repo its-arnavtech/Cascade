@@ -1,0 +1,12 @@
+# 2.0.2 fails to import on Python 3.12+ (vendored-six bug); 2.0.3+ fixes it
+kafka-python==3.0.8
+clickhouse-connect==0.7.19
+networkx==3.3
+pytest==8.3.2
+# Phase 2 Slice 1 -- Statistical Drift Engine (PSI + two-sample KS test)
+numpy==2.5.1
+scipy==1.18.0
+# Phase 2 Slice 2 -- generator's optional Inbound Gateway HTTP mode
+requests==2.34.2
+# Phase 2 Slice 5 -- contract_validation_daemon's YAML data contract
+PyYAML==6.0.3

@@ -1,0 +1,47 @@
+# Phase 2 Slice 4. Read-heavy HTTP API backed entirely by real ClickHouse
+# queries; the React UI talks to this, never to ClickHouse directly.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: command-center-api-gateway
+  labels: { app: command-center-api-gateway }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: command-center-api-gateway }
+  template:
+    metadata:
+      labels: { app: command-center-api-gateway }
+    spec:
+      # Phase 2 Slice 5: tolerate the control-plane taint (Node Failure
+      # chaos scenario) -- see contract-validation-daemon.yaml's comment.
+      tolerations:
+        - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+        - { key: node.kubernetes.io/not-ready, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+        - { key: node.kubernetes.io/unreachable, operator: Exists, effect: NoExecute, tolerationSeconds: 10 }
+      containers:
+        - name: command-center-api-gateway
+          image: cascade-sentinel-command-center-api-gateway:phase2-slice4
+          imagePullPolicy: Never
+          ports:
+            - { containerPort: 8090, name: http }
+          env:
+            - { name: CASCADE_CLICKHOUSE_HOST, value: "clickhouse" }
+            - { name: PORT, value: "8090" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8090 }
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 100m, memory: 64Mi }
+            limits: { memory: 128Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: command-center-api-gateway
+spec:
+  type: ClusterIP
+  selector: { app: command-center-api-gateway }
+  ports:
+    - { name: http, port: 8090, targetPort: 8090 }

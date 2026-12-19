@@ -1,0 +1,43 @@
+# Phase 2 Slice 5. Mounted into the seed-qdrant Job so it can embed the
+# data contract alongside the fixture runbooks, without agent_resolution_layer/
+# (a self-contained Docker build context, own requirements.txt) needing to
+# reach outside its own directory to contract_validation_daemon/contracts/.
+# Same duplication pattern already used for clickhouse/init.sql vs
+# infra/k8s/clickhouse.yaml's ConfigMap -- kept in sync with
+# contract_validation_daemon/contracts/retail_billing_stream.yaml, the
+# actual source of truth the daemon validates against.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: retail-billing-stream-contract
+data:
+  retail_billing_stream.yaml: |
+    contract_id: retail_billing_stream
+    version: "1.0"
+    description: >
+      Retail checkout transaction contract. One event per checkout,
+      produced by checkout-service onto retail.transactions.v1.
+
+    fields:
+      - name: transaction_id
+        type: string
+        required: true
+        description: Unique identifier for the transaction.
+
+      - name: customer_id
+        type: string
+        required: true
+        description: Unique identifier for the customer. Must be a plain string,
+          not a composite/nested value.
+
+      - name: revenue
+        type: float
+        required: true
+        description: Transaction amount in the producer's local currency.
+        constraints:
+          min: 0
+
+      - name: currency
+        type: string
+        required: true
+        description: ISO 4217 currency code.
