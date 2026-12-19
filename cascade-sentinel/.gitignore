@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Phase 2 Slice 4 -- Command Center UI
+command_center_ui/node_modules/
+command_center_ui/dist/
+
+# Phase 1 run logs
+run-phase1/
+
+# Terraform local state (Phase 1)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+crash.log

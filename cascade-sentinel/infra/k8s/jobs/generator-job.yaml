@@ -1,0 +1,36 @@
+# Kept out of infra/k8s/*.yaml (the standing-services set applied
+# together) since this is a one-shot Job, not a long-running Deployment
+# -- apply it explicitly, separately, once the standing stack is up:
+# `kubectl apply -f infra/k8s/jobs/generator-job.yaml`.
+#
+# Runs in-cluster rather than via host port-forward: Redpanda's advertised
+# Kafka address is only reachable from the host (through kubectl
+# port-forward's loopback tunnel) or from in-cluster pods (through the
+# Service), not both from a single advertised address without dual
+# listeners (see infra/k8s/redpanda.yaml). Running the generator
+# in-cluster sidesteps that -- and "checkout-service" traffic living
+# in-cluster alongside its consumers is the more realistic shape anyway.
+#
+# Phase 2 Slice 2: routes through the Inbound Gateway's HTTP /ingest
+# endpoint (CASCADE_GATEWAY_URL) instead of producing directly to Kafka.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: synthetic-generator
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: synthetic-generator
+          image: cascade-sentinel-generator:phase2-slice5
+          imagePullPolicy: Never
+          env:
+            - { name: CASCADE_BROKER, value: "redpanda:9092" }
+            - { name: CASCADE_GATEWAY_URL, value: "http://inbound-gateway:8080/ingest" }
+            # Structural corruption window: 500-549. Gradient drift ramp:
+            # 550-849 (35% mean shift over 300 messages). Column drop
+            # window: 900-919. 1150 gives comfortable margin past all
+            # three, plus 2 drift eval cycles.
+            - { name: CASCADE_GENERATOR_MAX_SEQ, value: "1150" }

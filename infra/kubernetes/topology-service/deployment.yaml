@@ -24,6 +24,8 @@ spec:
             - name: http
               containerPort: 8004
           env:
+            - name: CLICKHOUSE_HOST
+              value: clickhouse.cascade-system.svc.cluster.local
             - name: WEB_CONCURRENCY
               value: "1"
           resources:

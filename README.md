@@ -24,14 +24,14 @@ Cascade turns raw service signals into an operator-facing reliability workflow:
 
 ## Quick Demo With Sock Shop
 
-From the repository root:
+Start Docker Desktop in Linux containers mode and open PowerShell 7. The [Windows runbook](docs/local-run.md) includes tool setup, pytest, Prometheus, the full acceptance suite, and the live Chaos Mesh recovery check.
 
 ```powershell
 cd C:\Cascade
 
-.\scripts\deploy.ps1
+kind create cluster --name cascade --image kindest/node:v1.34.0 --wait 180s
 .\scripts\deploy-targets.ps1
-.\scripts\ensure-redpanda-topics.ps1
+.\scripts\deploy.ps1
 .\scripts\accept.ps1
 ```
 
@@ -264,14 +264,13 @@ Testing and quality:
 
 For local development on Windows:
 
-- Windows PowerShell
-- Docker Desktop
+- PowerShell 7
+- Docker Desktop running Linux containers
 - kind
 - kubectl
-- Node.js and npm compatible with the Command Center frontend
-- Python
-
-Exact tool versions are intentionally not hardcoded here. Check the relevant package files, lockfiles, Dockerfiles, and CI workflow when version precision matters.
+- Helm for Prometheus and Chaos Mesh
+- Python 3.12 for the tests
+- Node.js and npm for frontend development outside Docker
 
 ## Command Center Development
 

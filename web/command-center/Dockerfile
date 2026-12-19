@@ -1,7 +1,7 @@
 FROM node:20-alpine AS build
 WORKDIR /app
 COPY web/command-center/package*.json ./
-RUN npm install
+RUN npm ci
 COPY web/command-center/ ./
 RUN npm run build
 

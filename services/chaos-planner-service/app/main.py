@@ -698,7 +698,7 @@ async def _audit(plan: dict[str, Any], result: Any) -> None:
             status="allowed" if result.allowed else "blocked",
             risk_level=result.risk_level,
             policy_decision_id=audit_id,
-            chaos_experiment_id=plan["experiment_id"],
+            chaos_experiment_id=plan.get("experiment_id", ""),
             evidence_summary="; ".join((result.findings + result.violations)[:3]),
             user_safe_message=f"Chaos policy {'allowed' if result.allowed else 'blocked'} {plan['experiment_kind']} for {plan['target_service']}",
         ),
@@ -722,6 +722,8 @@ def _decode_plan(row: dict[str, Any]) -> dict[str, Any]:
     decoded["safety_policy"] = _loads(decoded.pop("safety_policy_json", "{}"))
     decoded["manifest"] = _loads(decoded.pop("manifest_json", "{}"))
     decoded["plan"] = _loads(decoded.pop("plan_json", "{}"))
+    if isinstance(decoded["plan"], dict):
+        decoded["experiment_id"] = decoded["plan"].get("experiment_id", "")
     return decoded
 
 

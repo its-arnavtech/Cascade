@@ -65,7 +65,7 @@ function Write-CommandCenterDebug {
 }
 
 try {
-    Write-Section "Deploy Cascade Command Center UI"
+    Write-Section "Deploy Cascade on kind"
     foreach ($path in @(
         "services/command-center-api/Dockerfile",
         "web/command-center/Dockerfile",
@@ -78,59 +78,76 @@ try {
         if (-not (Test-Path $path)) { throw "Required Command Center UI file missing: $path" }
     }
 
-    Invoke-Checked "Verify kubectl can reach Kubernetes" { kubectl version --request-timeout=5s | Out-Null }
     Invoke-Checked "Verify Docker is available" { docker info | Out-Null }
     Invoke-Checked "Verify kind is available" { kind version | Out-Null }
     Invoke-Checked "Verify kind cluster '$ClusterName' exists" { $clusters = @(kind get clusters); if ($clusters -notcontains $ClusterName) { throw "kind cluster '$ClusterName' does not exist. Create it or pass -ClusterName." } }
     Invoke-Checked "Use kind context" { kubectl config use-context "kind-$ClusterName" | Out-Null }
     Invoke-Checked "Verify Kubernetes API" { kubectl cluster-info | Out-Null }
 
+    $deployments = @("command-center-api", "command-center")
     if (-not $SkipRemediationDeploy) {
-        Write-Section "Ensure Remediation Baseline"
-        & .\scripts\deploy-remediation.ps1 -ClusterName $ClusterName -Namespace $Namespace -SkipChaosDeploy
-        Assert-NativeSuccess "Deploy Remediation baseline"
-    } else {
-        Write-Host "Skipping Remediation deploy by flag; existing Remediation services must already be available."
-    }
+        if ($Namespace -ne "cascade-system") { throw "Full deployment requires the cascade-system namespace used by the manifests." }
 
-    Write-Section "Build Command Center Frontend"
-    Push-Location web\command-center
-    try {
-        if (-not $SkipNpmInstall) {
-            Invoke-Checked "npm install" { npm install }
+        Write-Section "Initialize Cascade Data Stores"
+        foreach ($name in @($Namespace, "cascade-targets")) {
+            $existingNamespace = kubectl get namespace $name --ignore-not-found -o name
+            Assert-NativeSuccess "Look up namespace $name"
+            if (-not $existingNamespace) {
+                Invoke-Checked "Create namespace $name" { kubectl create namespace $name }
+            }
         }
-        Invoke-Checked "npm run build" { npm run build }
-    } finally {
-        Pop-Location
+        $jobs = @("redpanda-topics-init", "clickhouse-schema-init", "qdrant-collection-init")
+        Invoke-Checked "Recreate data-store initialization jobs" { kubectl -n $Namespace delete job @jobs --ignore-not-found=true }
+        Invoke-Checked "Apply Redpanda, ClickHouse, and Qdrant manifests" {
+            kubectl apply -f infra/kubernetes/redpanda -f infra/kubernetes/clickhouse -f infra/kubernetes/qdrant
+        }
+        foreach ($job in $jobs) {
+            Invoke-Checked "Wait for $job" { kubectl -n $Namespace wait --for=condition=complete "job/$job" --timeout=360s }
+        }
+
+        $deployments = @(
+            Get-ChildItem services -Directory | Where-Object { Test-Path (Join-Path $_.FullName "Dockerfile") } | ForEach-Object Name
+        ) + "command-center"
+    } elseif (-not $SkipNpmInstall) {
+        Write-Section "Build Command Center Frontend Locally"
+        Push-Location web\command-center
+        try {
+            Invoke-Checked "npm ci" { npm ci }
+            Invoke-Checked "npm run build" { npm run build }
+        } finally {
+            Pop-Location
+        }
     }
 
-    Write-Section "Build Command Center UI Images"
-    foreach ($image in @(
-        @{ Name = "cascade-command-center-api:dev"; Dockerfile = "services/command-center-api/Dockerfile" },
-        @{ Name = "cascade-command-center:dev"; Dockerfile = "web/command-center/Dockerfile" }
-    )) {
-        Invoke-Checked "Build $($image.Name)" { docker build -f $image.Dockerfile -t $image.Name . }
+    Write-Section "Build Cascade Images"
+    $imageNames = foreach ($name in $deployments) {
+        $dockerfile = if ($name -eq "command-center") { "web/command-center/Dockerfile" } else { "services/$name/Dockerfile" }
+        $imageName = "cascade-${name}:dev"
+        # Keep build output off the pipeline that collects the image tags below.
+        Invoke-Checked "Build $imageName" { docker build -f $dockerfile -t $imageName . | Out-Host }
+        $imageName
+    }
+    Invoke-Checked "Load Cascade images into kind" { kind load docker-image @imageNames --name $ClusterName }
+
+    Write-Section "Apply Cascade Manifests"
+    $existing = @(kubectl -n $Namespace get deployments -o 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}')
+    Assert-NativeSuccess "List existing deployments"
+    if ($SkipRemediationDeploy) {
+        Invoke-Checked "Apply Command Center manifests" { kubectl apply -f infra/kubernetes/command-center-api -f infra/kubernetes/command-center }
+    } else {
+        Invoke-Checked "Apply platform manifests" { kubectl apply -k infra/kubernetes }
     }
 
-    Write-Section "Load Command Center UI Images Into kind"
-    foreach ($imageName in @("cascade-command-center-api:dev", "cascade-command-center:dev")) {
-        Invoke-Checked "kind load $imageName" { kind load docker-image $imageName --name $ClusterName }
+    foreach ($deployment in $deployments) {
+        if ($existing -contains $deployment) {
+            Invoke-Checked "Restart $deployment to pick up its updated image" { kubectl -n $Namespace rollout restart "deployment/$deployment" }
+        }
     }
 
-    Write-Section "Apply Command Center UI Manifests"
-    foreach ($path in @("infra/kubernetes/command-center-api", "infra/kubernetes/command-center")) {
-        $manifests = @(Get-ChildItem -Path $path -Filter "*.yaml")
-        if ($manifests.Count -eq 0) { throw "No Kubernetes manifests found in $path" }
-        Invoke-Checked "Apply $path" { kubectl apply -f $path }
-    }
-
-    foreach ($deployment in @("command-center-api", "command-center")) {
-        Invoke-Checked "Restart $deployment" { kubectl -n $Namespace rollout restart "deployment/$deployment" }
-    }
-
-    Write-Section "Wait For Command Center UI Rollouts"
-    foreach ($deployment in @("command-center-api", "command-center")) {
-        Invoke-Checked "Wait for $deployment rollout" { kubectl -n $Namespace rollout status "deployment/$deployment" --timeout=240s }
+    Write-Section "Wait For Cascade Rollouts"
+    $rollouts = if ($SkipRemediationDeploy) { $deployments } else { $deployments + @("redpanda", "clickhouse", "qdrant") }
+    foreach ($deployment in $rollouts) {
+        Invoke-Checked "Wait for $deployment rollout" { kubectl -n $Namespace rollout status "deployment/$deployment" --timeout=360s }
     }
 
     Write-Section "Wait For Service Endpoints"

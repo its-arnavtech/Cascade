@@ -1,6 +1,7 @@
 param(
     [string]$ClusterContext = "kind-cascade",
     [string]$Namespace = "chaos-mesh",
+    [string]$ChartVersion = "2.8.10",
     [switch]$ConfirmLocalKind,
     [switch]$AllowContextOverride
 )
@@ -26,11 +27,13 @@ Invoke-Checked "Create namespace $Namespace" { kubectl create namespace $Namespa
 Invoke-Checked "Install or upgrade Chaos Mesh" {
     helm upgrade --install chaos-mesh chaos-mesh/chaos-mesh `
         --namespace $Namespace `
+        --version $ChartVersion `
         --set chaosDaemon.runtime=containerd `
         --set chaosDaemon.socketPath=/run/containerd/containerd.sock `
         --set dashboard.create=false
 }
-Invoke-Checked "Wait for Chaos Mesh controller" { kubectl -n $Namespace rollout status deployment/chaos-controller-manager --timeout=180s }
+Invoke-Checked "Wait for Chaos Mesh controller" { kubectl -n $Namespace rollout status deployment/chaos-controller-manager --timeout=360s }
+Invoke-Checked "Wait for Chaos Mesh daemon" { kubectl -n $Namespace rollout status daemonset/chaos-daemon --timeout=360s }
 
-& "$PSScriptRoot\verify-chaos-mesh.ps1" -ExpectedContext $ClusterContext
+& "$PSScriptRoot\verify-chaos-mesh.ps1" -ExpectedContext $ClusterContext -AllowContextOverride:$AllowContextOverride
 if ($LASTEXITCODE -ne 0) { throw "Chaos Mesh verification failed" }

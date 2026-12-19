@@ -1,0 +1,40 @@
+# Phase 2 Slice 3. Polls lineage_incident_log; needs the Qdrant seed Job
+# (infra/k8s/jobs/seed-qdrant-job.yaml) to have run first, and a
+# `gemini-api-key` Secret to exist before this will do anything but
+# crash-loop on the missing-key check in main.py:
+#   kubectl create secret generic gemini-api-key --from-literal=GOOGLE_API_KEY=<your-key>
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-resolution-layer
+  labels: { app: agent-resolution-layer }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: agent-resolution-layer }
+  template:
+    metadata:
+      labels: { app: agent-resolution-layer }
+    spec:
+      containers:
+        - name: agent-resolution-layer
+          image: cascade-sentinel-agent-resolution-layer:phase2-slice5
+          imagePullPolicy: Never
+          env:
+            - { name: CASCADE_CLICKHOUSE_HOST, value: "clickhouse" }
+            - { name: CASCADE_CLICKHOUSE_READONLY_USER, value: "agent_readonly" }
+            - { name: CASCADE_QDRANT_HOST, value: "qdrant" }
+            # Demo/verification-run cap -- bounds total real Gemini calls
+            # against the Slice 2 incident backlog. Kept minimal (1 is
+            # enough to satisfy verify_phase2_slice3.py's "a recommendation
+            # exists" check) to stay economical on quota. Unset for
+            # continuous production operation.
+            - { name: CASCADE_AGENT_MAX_INCIDENTS, value: "1" }
+            - name: GOOGLE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: gemini-api-key
+                  key: GOOGLE_API_KEY
+          resources:
+            requests: { cpu: 200m, memory: 512Mi }
+            limits: { memory: 1Gi }

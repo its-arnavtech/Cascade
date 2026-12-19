@@ -33,9 +33,12 @@ Use these scripts from the repository root unless a script says otherwise.
 
 ## Quick Start
 
+See the [Windows runbook](../docs/local-run.md) for prerequisites and the complete verification flow.
+
 ```powershell
-.\scripts\deploy.ps1
+kind create cluster --name cascade --image kindest/node:v1.34.0 --wait 180s
 .\scripts\deploy-targets.ps1
+.\scripts\deploy.ps1
 .\scripts\accept.ps1
 .\scripts\demo-final.ps1
 .\scripts\demo-command-center.ps1 -Stage All

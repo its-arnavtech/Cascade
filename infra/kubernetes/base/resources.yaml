@@ -1532,6 +1532,8 @@ spec:
             - name: http
               containerPort: 8004
           env:
+            - name: CLICKHOUSE_HOST
+              value: clickhouse.cascade-system.svc.cluster.local
             - name: WEB_CONCURRENCY
               value: "1"
           resources:
@@ -2760,6 +2762,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "services"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
   - apiGroups: ["apps"]
     resources: ["deployments", "deployments/scale"]
     verbs: ["get", "list", "watch", "patch"]

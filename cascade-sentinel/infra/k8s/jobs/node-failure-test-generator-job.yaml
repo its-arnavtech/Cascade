@@ -1,0 +1,44 @@
+# Phase 2 Slice 5: Node Failure chaos scenario. A separate, dedicated
+# generator run (distinct name/target from infra/k8s/jobs/generator-job.yaml)
+# sized to run long enough (3000 messages @ 10ms = ~30s) to `docker stop`
+# the kind cluster's worker node partway through and observe pods
+# reschedule before it completes. verify_phase2_slice5.py's
+# check_node_failure_continuity reads this job's start time and
+# CASCADE_GENERATOR_MAX_SEQ directly via kubectl, so both must stay in
+# sync with whatever is actually run.
+#
+# Fix (found live in a prior run): this Job was originally unpinned, so
+# it could land on -- and die with -- the same worker node it was
+# simulating the failure of, breaking the "sent == landed" continuity
+# check regardless of whether the rest of the system survived correctly.
+# Pinned to the control-plane node, same mechanism (nodeSelector +
+# toleration) already used for redpanda/clickhouse/qdrant. A
+# PodDisruptionBudget was considered and rejected: a PDB only governs
+# *voluntary* evictions (drain, rolling update, the Eviction API) and has
+# no effect on an involuntary node failure like `docker stop`, which
+# never goes through the Eviction API at all -- it would not have fixed
+# anything here. Pinning is the only one of the two that's mechanically
+# capable of keeping this pod alive through the failure; it's also the
+# more accurate model of the real scenario, since real checkout-service
+# traffic wouldn't be co-located with the infrastructure being failure-
+# tested either.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: node-failure-test-generator
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector: { purpose: poc-sandbox }
+      tolerations:
+        - { key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule }
+      containers:
+        - name: node-failure-test-generator
+          image: cascade-sentinel-generator:phase2-slice5
+          imagePullPolicy: Never
+          env:
+            - { name: CASCADE_BROKER, value: "redpanda:9092" }
+            - { name: CASCADE_GATEWAY_URL, value: "http://inbound-gateway:8080/ingest" }
+            - { name: CASCADE_GENERATOR_MAX_SEQ, value: "3000" }
